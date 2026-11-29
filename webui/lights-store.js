@@ -161,29 +161,72 @@ const model = {
     });
   },
 
+  _childContexts(parentId) {
+    return chatsStore.childContexts ? chatsStore.childContexts(parentId) : [];
+  },
+
+  _topLevelContexts() {
+    return chatsStore.topLevelContexts ? chatsStore.topLevelContexts() : (chatsStore.contexts || []);
+  },
+
+  // Resolve a row element to its chat id without trusting list position alone.
+  // Order of trust:
+  //   1. data-chat-id on the row itself (other sidebar plugins may provide it)
+  //   2. data-folder-thread on the enclosing <li> (Sidebar Folders)
+  //   3. structural fallback that mirrors how chat-tree.html renders rows:
+  //      a child row is childContexts(parentId)[index inside its .chat-child-list],
+  //      a top-level row is topLevelContexts()[index inside the chat list]
+  _resolveRowId(row, memo) {
+    if (memo.has(row)) return memo.get(row);
+
+    let id = row.getAttribute("data-chat-id") || null;
+
+    const holder = row.closest ? row.closest("[data-folder-thread]") : null;
+    if (!id && holder) {
+      const firstRow = holder.querySelector(".chat-container");
+      if (firstRow === row) id = holder.getAttribute("data-folder-thread");
+    }
+
+    if (!id) {
+      const childList = row.closest(".chat-child-list");
+      if (childList) {
+        const parentRow = childList.previousElementSibling;
+        const parentId = parentRow && parentRow.classList && parentRow.classList.contains("chat-container")
+          ? this._resolveRowId(parentRow, memo)
+          : null;
+        const item = row.closest("li");
+        const siblings = item && item.parentElement ? Array.from(item.parentElement.children) : [];
+        const index = siblings.indexOf(item);
+        const kids = parentId ? this._childContexts(parentId) : [];
+        if (index >= 0 && kids[index]) id = kids[index].id || null;
+      } else {
+        const item = row.closest("li.chat-tree-item");
+        const siblings = item && item.parentElement
+          ? Array.from(item.parentElement.querySelectorAll(":scope > li.chat-tree-item"))
+          : [];
+        const index = siblings.indexOf(item);
+        const tops = this._topLevelContexts();
+        if (index >= 0 && tops[index]) id = tops[index].id || null;
+      }
+    }
+
+    memo.set(row, id);
+    return id;
+  },
+
   _syncDots() {
     const contexts = Array.isArray(chatsStore.contexts) ? chatsStore.contexts : [];
     const idState = new Map();
     for (const ctx of contexts) idState.set(ctx.id, this._stateFor(ctx.id));
 
-    // rows that carry an explicit chat id (project sidebar and friends)
-    document.querySelectorAll(".chat-container[data-chat-id]").forEach((row) => {
-      this._applyDot(row, idState.get(row.getAttribute("data-chat-id")) || null);
-    });
-
-    // main sidebar: map rows by position (top-level list items, then children)
-    const list = document.querySelector(".chats-config-list:not(.project-sidebar-list)");
+    const list = document.querySelector(".chats-config-list");
     if (!list) return;
-    const topLevel = typeof chatsStore.topLevelContexts === "function" ? chatsStore.topLevelContexts() : contexts;
-    list.querySelectorAll(":scope > li.chat-tree-item").forEach((li, i) => {
-      const parent = topLevel[i];
-      const parentRow = li.querySelector(":scope > .chat-container");
-      if (parentRow) this._applyDot(parentRow, parent ? idState.get(parent.id) || null : null);
-      const children = parent && typeof chatsStore.childContexts === "function" ? chatsStore.childContexts(parent.id) : [];
-      li.querySelectorAll(".chat-child-list .chat-container").forEach((childRow, j) => {
-        const child = children[j];
-        this._applyDot(childRow, child ? idState.get(child.id) || null : null);
-      });
+
+    const memo = new Map();
+    list.querySelectorAll(".chat-container").forEach((row) => {
+      const id = this._resolveRowId(row, memo);
+      // A wrong dot is worse than no dot: unresolved rows stay bare.
+      this._applyDot(row, id ? idState.get(id) || null : null);
     });
   },
 
